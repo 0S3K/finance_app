@@ -34,20 +34,32 @@ def apply_theme(root, mode: str) -> None:
     style.configure("TButton", padding=8)
     style.configure("Side.TButton", padding=10, anchor="w")
 
+    # Entradas / Combobox com fundo visível
     style.configure("TEntry", fieldbackground=entry, foreground=fg)
     style.configure("TCombobox", fieldbackground=entry, foreground=fg)
+    style.map(
+        "TCombobox",
+        fieldbackground=[("readonly", entry), ("!readonly", entry)],
+        foreground=[("readonly", fg), ("!readonly", fg)],
+    )
 
-    style.configure("Treeview",
-                    background=panel,
-                    fieldbackground=panel,
-                    foreground=fg,
-                    rowheight=26)
-    style.map("Treeview",
-              background=[("selected", select)],
-              foreground=[("selected", "#ffffff")])
+    style.configure(
+        "Treeview",
+        background=panel,
+        fieldbackground=panel,
+        foreground=fg,
+        rowheight=26
+    )
+    style.map(
+        "Treeview",
+        background=[("selected", select)],
+        foreground=[("selected", "#ffffff")]
+    )
 
     style.configure("TNotebook", background=bg)
     style.configure("TNotebook.Tab", padding=[12, 6], background=accent)
-    style.map("TNotebook.Tab",
-              background=[("selected", panel)],
-              foreground=[("selected", fg)])
+    style.map(
+        "TNotebook.Tab",
+        background=[("selected", panel)],
+        foreground=[("selected", fg)]
+    )

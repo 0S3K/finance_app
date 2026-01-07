@@ -7,8 +7,16 @@ from db import get_conn, get_setting, set_setting
 from theme import apply_theme
 from auth import change_password, get_user_id, is_user_admin, create_user_as_admin
 
+
 def money_to_cents(text: str) -> int:
-    t = text.strip().replace(" ", "")
+    """
+    Aceita:
+    - "12,50"
+    - "12.50"
+    - "1.234,56"
+    - "1234,56"
+    """
+    t = (text or "").strip().replace(" ", "")
     if not t:
         raise ValueError("Valor inválido.")
 
@@ -20,8 +28,197 @@ def money_to_cents(text: str) -> int:
     except Exception:
         raise ValueError("Valor inválido. Use ex: 12,50")
 
+
 def cents_to_money(cents: int) -> str:
     return f"{cents/100:.2f}".replace(".", ",")
+
+
+class FilterEntry(ttk.Frame):
+    """
+    Um único campo (Entry) com dropdown de sugestões filtradas enquanto digita.
+
+    Teclado:
+    - ↓ abre lista (ou navega se já aberta)
+    - ↑/↓ navega itens
+    - Enter seleciona
+    - Esc fecha
+    """
+
+    def __init__(self, master, values: list[str], textvariable=None,
+                 width: int = 19, match_mode: str = "prefix"):
+        super().__init__(master)
+
+        self.all_values = list(values)
+        self.match_mode = match_mode  # "prefix" ou "contains"
+        self.var = textvariable or tk.StringVar()
+
+        self.entry = ttk.Entry(self, textvariable=self.var, width=width)
+        self.entry.pack(fill="x")
+
+        self._popup = None
+        self._listbox = None
+
+        self.entry.bind("<KeyRelease>", self._on_keyrelease)
+        self.entry.bind("<Down>", self._on_down)
+        self.entry.bind("<Up>", self._on_up)
+        self.entry.bind("<Return>", self._on_return)
+        self.entry.bind("<Escape>", self._on_escape)
+        self.entry.bind("<FocusOut>", self._on_focus_out)
+
+    def get(self) -> str:
+        return self.var.get()
+
+    def set(self, value: str):
+        self.var.set(value)
+
+    def focus_set(self):
+        self.entry.focus_set()
+
+    def update_values(self, values: list[str]):
+        self.all_values = list(values)
+
+    def open_all(self):
+        """Abre o dropdown com TODAS as opções."""
+        items = self.all_values[:]
+        if items:
+            self._open_popup(items)
+
+    # ---------- helpers ----------
+    def _popup_open(self) -> bool:
+        return self._popup is not None and str(self._popup.state()) != "withdrawn"
+
+    def _match(self, typed: str, item: str) -> bool:
+        t = (typed or "").strip().lower()
+        s = item.lower()
+        if not t:
+            return True
+        if self.match_mode == "contains":
+            return t in s
+        return s.startswith(t)  # prefixo
+
+    def _filtered(self) -> list[str]:
+        typed = self.var.get()
+        return [x for x in self.all_values if self._match(typed, x)]
+
+    def _select_index(self, idx: int):
+        if self._listbox is None:
+            return
+        size = self._listbox.size()
+        if size <= 0:
+            return
+        idx = max(0, min(idx, size - 1))
+        self._listbox.selection_clear(0, "end")
+        self._listbox.selection_set(idx)
+        self._listbox.activate(idx)
+        self._listbox.see(idx)
+
+    def _current_index(self) -> int:
+        if self._listbox is None:
+            return 0
+        sel = self._listbox.curselection()
+        return int(sel[0]) if sel else 0
+
+    def _open_popup(self, items: list[str]):
+        if self._popup is None:
+            self._popup = tk.Toplevel(self)
+            self._popup.wm_overrideredirect(True)
+            self._popup.attributes("-topmost", True)
+
+            # height controla quantos itens aparecem (compacto)
+            self._listbox = tk.Listbox(self._popup, activestyle="dotbox", height=6)
+            self._listbox.pack(fill="both", expand=True)
+
+            self._listbox.bind("<ButtonRelease-1>", lambda e: self._choose_current())
+            self._listbox.bind("<Return>", lambda e: self._choose_current())
+            self._listbox.bind("<Escape>", lambda e: self._close_popup())
+            self._listbox.bind("<Up>", self._listbox_move_up)
+            self._listbox.bind("<Down>", self._listbox_move_down)
+
+        # posiciona abaixo do entry
+        x = self.entry.winfo_rootx()
+        y = self.entry.winfo_rooty() + self.entry.winfo_height()
+        w = self.entry.winfo_width()
+
+        # altura visual do popup (compacto)
+        self._popup.geometry(f"{w}x120+{x}+{y}")
+
+        self._listbox.delete(0, "end")
+        for it in items[:300]:
+            self._listbox.insert("end", it)
+
+        if items:
+            self._select_index(0)
+
+        self._popup.deiconify()
+
+    def _close_popup(self):
+        if self._popup is not None:
+            self._popup.withdraw()
+
+    def _choose_current(self):
+        if self._listbox is None:
+            return
+        sel = self._listbox.curselection()
+        if not sel:
+            return
+        value = self._listbox.get(sel[0])
+        self.var.set(value)
+        self.entry.icursor(tk.END)
+        self._close_popup()
+
+    # ---------- listbox navigation ----------
+    def _listbox_move_up(self, event=None):
+        self._select_index(self._current_index() - 1)
+        return "break"
+
+    def _listbox_move_down(self, event=None):
+        self._select_index(self._current_index() + 1)
+        return "break"
+
+    # ---------- entry handlers ----------
+    def _on_keyrelease(self, event):
+        # ignora teclas de navegação (pra não refiltrar à toa)
+        if event.keysym in ("Up", "Down", "Left", "Right", "Return", "Escape", "Tab",
+                            "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"):
+            return
+
+        items = self._filtered()
+        if items:
+            self._open_popup(items)
+        else:
+            self._close_popup()
+
+    def _on_down(self, event=None):
+        # se popup aberto, só navega pra baixo
+        if self._popup_open():
+            self._select_index(self._current_index() + 1)
+            return "break"
+
+        items = self._filtered()
+        if items:
+            self._open_popup(items)
+        return "break"
+
+    def _on_up(self, event=None):
+        if self._popup_open():
+            self._select_index(self._current_index() - 1)
+            return "break"
+        return "break"
+
+    def _on_return(self, event=None):
+        if self._popup_open():
+            self._choose_current()
+            return "break"
+        return None
+
+    def _on_escape(self, event=None):
+        self._close_popup()
+        return "break"
+
+    def _on_focus_out(self, event=None):
+        # fecha popup ao perder foco (delay permite clique)
+        self.after(150, self._close_popup)
+
 
 class MainWindow(tk.Tk):
     def __init__(self, username: str):
@@ -48,7 +245,6 @@ class MainWindow(tk.Tk):
         root = ttk.Frame(self)
         root.pack(fill="both", expand=True)
 
-        # Sidebar
         self.sidebar = ttk.Frame(root, style="Panel.TFrame", padding=12)
         self.sidebar.pack(side="left", fill="y")
 
@@ -63,19 +259,12 @@ class MainWindow(tk.Tk):
 
         ttk.Separator(self.sidebar).pack(fill="x", pady=12)
 
-        # Theme toggle
         self.theme_var = tk.BooleanVar(value=(self.theme_mode == "dark"))
-        ttk.Checkbutton(
-            self.sidebar,
-            text="Tema Dark",
-            variable=self.theme_var,
-            command=self._toggle_theme
-        ).pack(anchor="w")
+        ttk.Checkbutton(self.sidebar, text="Tema Dark", variable=self.theme_var, command=self._toggle_theme).pack(anchor="w")
 
         ttk.Label(self.sidebar, text=f"Usuário: {self.username}").pack(anchor="w", pady=(10, 0))
         ttk.Label(self.sidebar, text=("Admin" if self.is_admin else "Usuário")).pack(anchor="w")
 
-        # Content area
         self.content = ttk.Frame(root, padding=12)
         self.content.pack(side="left", fill="both", expand=True)
 
@@ -83,23 +272,23 @@ class MainWindow(tk.Tk):
         self.nb.pack(fill="both", expand=True)
 
         self.tab_home = ttk.Frame(self.nb)
-        self.tab_tx   = ttk.Frame(self.nb)
-        self.tab_cat  = ttk.Frame(self.nb)
-        self.tab_acc  = ttk.Frame(self.nb)
-        self.tab_rep  = ttk.Frame(self.nb)
-        self.tab_set  = ttk.Frame(self.nb)
+        self.tab_tx = ttk.Frame(self.nb)
+        self.tab_cat = ttk.Frame(self.nb)
+        self.tab_acc = ttk.Frame(self.nb)
+        self.tab_rep = ttk.Frame(self.nb)
+        self.tab_set = ttk.Frame(self.nb)
 
         self.nb.add(self.tab_home, text="Home")
-        self.nb.add(self.tab_tx,   text="Transações")
-        self.nb.add(self.tab_cat,  text="Categorias")
-        self.nb.add(self.tab_acc,  text="Contas")
-        self.nb.add(self.tab_rep,  text="Relatórios")
-        self.nb.add(self.tab_set,  text="Configurações")
+        self.nb.add(self.tab_tx, text="Transações")
+        self.nb.add(self.tab_cat, text="Categorias")
+        self.nb.add(self.tab_acc, text="Contas")
+        self.nb.add(self.tab_rep, text="Relatórios")
+        self.nb.add(self.tab_set, text="Configurações")
 
         self._build_home()
+        self._build_transactions()
         self._build_categories()
         self._build_accounts()
-        self._build_transactions()
         self._build_reports()
         self._build_settings()
 
@@ -174,190 +363,6 @@ class MainWindow(tk.Tk):
         self.lbl_out.config(text=f"Despesas (mês): R$ {cents_to_money(out)}")
         self.lbl_bal.config(text=f"Saldo (mês): R$ {cents_to_money(bal)}")
 
-    # ---------- CATEGORIES ----------
-    def _build_categories(self):
-        top = ttk.Frame(self.tab_cat)
-        top.pack(fill="x", pady=(0, 8))
-
-        ttk.Label(top, text="Categorias", style="Title.TLabel").pack(side="left")
-
-        btns = ttk.Frame(top)
-        btns.pack(side="right")
-        ttk.Button(btns, text="Adicionar", command=self._cat_add).pack(side="left", padx=4)
-        ttk.Button(btns, text="Editar", command=self._cat_edit).pack(side="left", padx=4)
-        ttk.Button(btns, text="Excluir", command=self._cat_delete).pack(side="left", padx=4)
-
-        self.cat_tree = ttk.Treeview(self.tab_cat, columns=("id", "name", "kind"), show="headings")
-        self.cat_tree.heading("id", text="ID")
-        self.cat_tree.heading("name", text="Nome")
-        self.cat_tree.heading("kind", text="Tipo")
-        self.cat_tree.column("id", width=60, anchor="center")
-        self.cat_tree.column("name", width=380)
-        self.cat_tree.column("kind", width=140, anchor="center")
-        self.cat_tree.pack(fill="both", expand=True)
-
-    def _refresh_categories(self):
-        for i in self.cat_tree.get_children():
-            self.cat_tree.delete(i)
-        with get_conn() as conn:
-            rows = conn.execute(
-                "SELECT id, name, kind FROM categories WHERE user_id=? ORDER BY name",
-                (self.user_id,)
-            ).fetchall()
-        for r in rows:
-            self.cat_tree.insert("", "end", values=(r["id"], r["name"], r["kind"]))
-
-    def _cat_add(self):
-        self._cat_dialog("Nova categoria")
-
-    def _cat_edit(self):
-        item = self.cat_tree.focus()
-        if not item:
-            messagebox.showwarning("Atenção", "Selecione uma categoria.")
-            return
-        cid, name, kind = self.cat_tree.item(item, "values")
-        self._cat_dialog("Editar categoria", cid=int(cid), name=name, kind=kind)
-
-    def _cat_delete(self):
-        item = self.cat_tree.focus()
-        if not item:
-            messagebox.showwarning("Atenção", "Selecione uma categoria.")
-            return
-        cid, name, _ = self.cat_tree.item(item, "values")
-        if not messagebox.askyesno("Confirmar", f"Excluir categoria '{name}'?"):
-            return
-        with get_conn() as conn:
-            conn.execute("DELETE FROM categories WHERE id=? AND user_id=?", (int(cid), self.user_id))
-        self._refresh_all()
-
-    def _cat_dialog(self, title: str, cid=None, name="", kind="EXPENSE"):
-        win = tk.Toplevel(self)
-        win.title(title)
-        win.resizable(False, False)
-        frm = ttk.Frame(win, padding=14)
-        frm.pack()
-
-        v_name = tk.StringVar(value=name)
-        v_kind = tk.StringVar(value=kind)
-
-        ttk.Label(frm, text="Nome:").grid(row=0, column=0, sticky="w")
-        ttk.Entry(frm, textvariable=v_name, width=30).grid(row=0, column=1, pady=6)
-
-        ttk.Label(frm, text="Tipo:").grid(row=1, column=0, sticky="w")
-        ttk.Combobox(frm, textvariable=v_kind, values=["EXPENSE", "INCOME", "BOTH"], state="readonly", width=27).grid(row=1, column=1, pady=6)
-
-        def save():
-            n = v_name.get().strip()
-            k = v_kind.get().strip()
-            if not n:
-                messagebox.showwarning("Atenção", "Informe o nome.")
-                return
-            try:
-                with get_conn() as conn:
-                    if cid is None:
-                        conn.execute("INSERT INTO categories(user_id, name, kind) VALUES(?,?,?)", (self.user_id, n, k))
-                    else:
-                        conn.execute("UPDATE categories SET name=?, kind=? WHERE id=? AND user_id=?", (n, k, cid, self.user_id))
-                win.destroy()
-                self._refresh_all()
-            except Exception as e:
-                messagebox.showerror("Erro", str(e))
-
-        ttk.Button(frm, text="Salvar", command=save).grid(row=2, column=1, sticky="e", pady=(10, 0))
-        win.grab_set()
-
-    # ---------- ACCOUNTS ----------
-    def _build_accounts(self):
-        top = ttk.Frame(self.tab_acc)
-        top.pack(fill="x", pady=(0, 8))
-
-        ttk.Label(top, text="Contas / Carteiras", style="Title.TLabel").pack(side="left")
-
-        btns = ttk.Frame(top)
-        btns.pack(side="right")
-        ttk.Button(btns, text="Adicionar", command=self._acc_add).pack(side="left", padx=4)
-        ttk.Button(btns, text="Editar", command=self._acc_edit).pack(side="left", padx=4)
-        ttk.Button(btns, text="Excluir", command=self._acc_delete).pack(side="left", padx=4)
-
-        self.acc_tree = ttk.Treeview(self.tab_acc, columns=("id", "name", "type"), show="headings")
-        self.acc_tree.heading("id", text="ID")
-        self.acc_tree.heading("name", text="Nome")
-        self.acc_tree.heading("type", text="Tipo")
-        self.acc_tree.column("id", width=60, anchor="center")
-        self.acc_tree.column("name", width=380)
-        self.acc_tree.column("type", width=140, anchor="center")
-        self.acc_tree.pack(fill="both", expand=True)
-
-    def _refresh_accounts(self):
-        for i in self.acc_tree.get_children():
-            self.acc_tree.delete(i)
-        with get_conn() as conn:
-            rows = conn.execute(
-                "SELECT id, name, type FROM accounts WHERE user_id=? ORDER BY name",
-                (self.user_id,)
-            ).fetchall()
-        for r in rows:
-            self.acc_tree.insert("", "end", values=(r["id"], r["name"], r["type"]))
-
-    def _acc_add(self):
-        self._acc_dialog("Nova conta")
-
-    def _acc_edit(self):
-        item = self.acc_tree.focus()
-        if not item:
-            messagebox.showwarning("Atenção", "Selecione uma conta.")
-            return
-        aid, name, typ = self.acc_tree.item(item, "values")
-        self._acc_dialog("Editar conta", aid=int(aid), name=name, typ=typ)
-
-    def _acc_delete(self):
-        item = self.acc_tree.focus()
-        if not item:
-            messagebox.showwarning("Atenção", "Selecione uma conta.")
-            return
-        aid, name, _ = self.acc_tree.item(item, "values")
-        if not messagebox.askyesno("Confirmar", f"Excluir conta '{name}'?"):
-            return
-        with get_conn() as conn:
-            conn.execute("DELETE FROM accounts WHERE id=? AND user_id=?", (int(aid), self.user_id))
-        self._refresh_all()
-
-    def _acc_dialog(self, title: str, aid=None, name="", typ="CARTEIRA"):
-        win = tk.Toplevel(self)
-        win.title(title)
-        win.resizable(False, False)
-        frm = ttk.Frame(win, padding=14)
-        frm.pack()
-
-        v_name = tk.StringVar(value=name)
-        v_type = tk.StringVar(value=typ)
-
-        ttk.Label(frm, text="Nome:").grid(row=0, column=0, sticky="w")
-        ttk.Entry(frm, textvariable=v_name, width=30).grid(row=0, column=1, pady=6)
-
-        ttk.Label(frm, text="Tipo:").grid(row=1, column=0, sticky="w")
-        ttk.Combobox(frm, textvariable=v_type, values=["CARTEIRA", "BANCO", "OUTRO"], state="readonly", width=27).grid(row=1, column=1, pady=6)
-
-        def save():
-            n = v_name.get().strip()
-            t = v_type.get().strip()
-            if not n:
-                messagebox.showwarning("Atenção", "Informe o nome.")
-                return
-            try:
-                with get_conn() as conn:
-                    if aid is None:
-                        conn.execute("INSERT INTO accounts(user_id, name, type) VALUES(?,?,?)", (self.user_id, n, t))
-                    else:
-                        conn.execute("UPDATE accounts SET name=?, type=? WHERE id=? AND user_id=?", (n, t, aid, self.user_id))
-                win.destroy()
-                self._refresh_all()
-            except Exception as e:
-                messagebox.showerror("Erro", str(e))
-
-        ttk.Button(frm, text="Salvar", command=save).grid(row=2, column=1, sticky="e", pady=(10, 0))
-        win.grab_set()
-
     # ---------- TRANSACTIONS ----------
     def _build_transactions(self):
         top = ttk.Frame(self.tab_tx)
@@ -373,20 +378,20 @@ class MainWindow(tk.Tk):
 
         self.tx_tree = ttk.Treeview(
             self.tab_tx,
-            columns=("id","date","type","amount","category","account","note"),
+            columns=("id", "date", "type", "amount", "category", "account", "note"),
             show="headings"
         )
         for c, t, w in [
-            ("id","ID",60),
-            ("date","Data",110),
-            ("type","Tipo",80),
-            ("amount","Valor",110),
-            ("category","Categoria",180),
-            ("account","Conta",160),
-            ("note","Obs.",260),
+            ("id", "ID", 60),
+            ("date", "Data", 110),
+            ("type", "Tipo", 80),
+            ("amount", "Valor", 120),
+            ("category", "Categoria", 200),
+            ("account", "Conta", 160),
+            ("note", "Obs.", 300),
         ]:
             self.tx_tree.heading(c, text=t)
-            self.tx_tree.column(c, width=w, anchor="center" if c in ("id","type") else "w")
+            self.tx_tree.column(c, width=w, anchor="center" if c in ("id", "type") else "w")
         self.tx_tree.column("amount", anchor="e")
         self.tx_tree.pack(fill="both", expand=True)
 
@@ -463,13 +468,26 @@ class MainWindow(tk.Tk):
             conn.execute("DELETE FROM transactions WHERE id=? AND user_id=?", (tid, self.user_id))
         self._refresh_all()
 
-    def _tx_dialog(self, title: str, tid=None, t_date="", t_type="OUT", amount_cents=0, category_id=None, account_id=None, note=""):
-        with get_conn() as conn:
-            cats = conn.execute("SELECT id, name FROM categories WHERE user_id=? ORDER BY name", (self.user_id,)).fetchall()
-            accs = conn.execute("SELECT id, name FROM accounts WHERE user_id=? ORDER BY name", (self.user_id,)).fetchall()
+    def _tx_dialog(self, title: str, tid=None, t_date="", t_type="OUT",
+                   amount_cents=0, category_id=None, account_id=None, note=""):
 
-        cat_map = {str(r["id"]): r["name"] for r in cats}
-        acc_map = {str(r["id"]): r["name"] for r in accs}
+        with get_conn() as conn:
+            cats = conn.execute(
+                "SELECT id, name FROM categories WHERE user_id=? ORDER BY name",
+                (self.user_id,)
+            ).fetchall()
+            accs = conn.execute(
+                "SELECT id, name FROM accounts WHERE user_id=? ORDER BY name",
+                (self.user_id,)
+            ).fetchall()
+
+        cat_all = [r["name"] for r in cats]
+        acc_all = [r["name"] for r in accs]
+
+        cat_name_to_id = {r["name"]: int(r["id"]) for r in cats}
+        acc_name_to_id = {r["name"]: int(r["id"]) for r in accs}
+        cat_id_to_name = {int(r["id"]): r["name"] for r in cats}
+        acc_id_to_name = {int(r["id"]): r["name"] for r in accs}
 
         win = tk.Toplevel(self)
         win.title(title)
@@ -482,25 +500,41 @@ class MainWindow(tk.Tk):
         v_amount = tk.StringVar(value=cents_to_money(amount_cents) if amount_cents else "")
         v_note = tk.StringVar(value=note)
 
+        v_cat = tk.StringVar(value=cat_id_to_name.get(int(category_id), "") if category_id else "")
+        v_acc = tk.StringVar(value=acc_id_to_name.get(int(account_id), "") if account_id else "")
+
         ttk.Label(frm, text="Data (YYYY-MM-DD):").grid(row=0, column=0, sticky="w")
         ttk.Entry(frm, textvariable=v_date, width=22).grid(row=0, column=1, pady=6, sticky="w")
 
         ttk.Label(frm, text="Tipo:").grid(row=1, column=0, sticky="w")
-        ttk.Combobox(frm, textvariable=v_type, values=["IN", "OUT"], state="readonly", width=19).grid(row=1, column=1, pady=6, sticky="w")
+        ttk.Combobox(frm, textvariable=v_type, values=["IN", "OUT"], state="readonly", width=19)\
+            .grid(row=1, column=1, pady=6, sticky="w")
 
         ttk.Label(frm, text="Valor (ex: 12,50):").grid(row=2, column=0, sticky="w")
         ttk.Entry(frm, textvariable=v_amount, width=22).grid(row=2, column=1, pady=6, sticky="w")
 
+        # Categoria + botão ▼ pequeno (mesma largura do campo Tipo)
         ttk.Label(frm, text="Categoria:").grid(row=3, column=0, sticky="w")
-        v_cat = tk.StringVar(value=str(category_id) if category_id else "")
-        ttk.Combobox(frm, textvariable=v_cat, values=[""] + list(cat_map.keys()), width=19, state="readonly").grid(row=3, column=1, pady=6, sticky="w")
+        cat_row = ttk.Frame(frm)
+        cat_row.grid(row=3, column=1, pady=6, sticky="w")
 
+        cat_field = FilterEntry(cat_row, values=cat_all, textvariable=v_cat, width=19, match_mode="prefix")
+        cat_field.pack(side="left")
+        ttk.Button(cat_row, text="▼", width=2, padding=1, command=cat_field.open_all)\
+            .pack(side="left", padx=(4, 0))
+
+        # Conta + botão ▼ pequeno (mesma largura do campo Tipo)
         ttk.Label(frm, text="Conta:").grid(row=4, column=0, sticky="w")
-        v_acc = tk.StringVar(value=str(account_id) if account_id else "")
-        ttk.Combobox(frm, textvariable=v_acc, values=[""] + list(acc_map.keys()), width=19, state="readonly").grid(row=4, column=1, pady=6, sticky="w")
+        acc_row = ttk.Frame(frm)
+        acc_row.grid(row=4, column=1, pady=6, sticky="w")
+
+        acc_field = FilterEntry(acc_row, values=acc_all, textvariable=v_acc, width=19, match_mode="prefix")
+        acc_field.pack(side="left")
+        ttk.Button(acc_row, text="▼", width=2, padding=1, command=acc_field.open_all)\
+            .pack(side="left", padx=(4, 0))
 
         ttk.Label(frm, text="Observação:").grid(row=5, column=0, sticky="w")
-        ttk.Entry(frm, textvariable=v_note, width=40).grid(row=5, column=1, pady=6, sticky="w")
+        ttk.Entry(frm, textvariable=v_note, width=42).grid(row=5, column=1, pady=6, sticky="w")
 
         def save():
             d = v_date.get().strip()
@@ -519,8 +553,19 @@ class MainWindow(tk.Tk):
                 messagebox.showwarning("Atenção", str(e))
                 return
 
-            cat_id = int(v_cat.get()) if v_cat.get().strip() else None
-            acc_id = int(v_acc.get()) if v_acc.get().strip() else None
+            cat_name = v_cat.get().strip()
+            acc_name = v_acc.get().strip()
+
+            cat_id = cat_name_to_id.get(cat_name) if cat_name else None
+            acc_id = acc_name_to_id.get(acc_name) if acc_name else None
+
+            if cat_name and cat_id is None:
+                messagebox.showwarning("Atenção", "Categoria inválida. Digite e selecione uma existente.")
+                return
+            if acc_name and acc_id is None:
+                messagebox.showwarning("Atenção", "Conta inválida. Digite e selecione uma existente.")
+                return
+
             note_txt = v_note.get().strip() or None
 
             try:
@@ -539,17 +584,201 @@ class MainWindow(tk.Tk):
                 win.destroy()
                 self._refresh_all()
             except Exception as e:
-                messagebox.showerror("Erro", str(e))
+                messagebox.showerror("Erro", f"Falha ao salvar.\n\n{e}")
 
         ttk.Button(frm, text="Salvar", command=save).grid(row=6, column=1, sticky="e", pady=(10, 0))
+        win.grab_set()
+        cat_field.focus_set()
+
+    # ---------- CATEGORIES ----------
+    def _build_categories(self):
+        top = ttk.Frame(self.tab_cat)
+        top.pack(fill="x", pady=(0, 8))
+
+        ttk.Label(top, text="Categorias", style="Title.TLabel").pack(side="left")
+
+        btns = ttk.Frame(top)
+        btns.pack(side="right")
+        ttk.Button(btns, text="Adicionar", command=self._cat_add).pack(side="left", padx=4)
+        ttk.Button(btns, text="Editar", command=self._cat_edit).pack(side="left", padx=4)
+        ttk.Button(btns, text="Excluir", command=self._cat_delete).pack(side="left", padx=4)
+
+        self.cat_tree = ttk.Treeview(self.tab_cat, columns=("id", "name", "kind"), show="headings")
+        self.cat_tree.heading("id", text="ID")
+        self.cat_tree.heading("name", text="Nome")
+        self.cat_tree.heading("kind", text="Tipo")
+        self.cat_tree.column("id", width=60, anchor="center")
+        self.cat_tree.column("name", width=380)
+        self.cat_tree.column("kind", width=140, anchor="center")
+        self.cat_tree.pack(fill="both", expand=True)
+
+    def _refresh_categories(self):
+        for i in self.cat_tree.get_children():
+            self.cat_tree.delete(i)
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, name, kind FROM categories WHERE user_id=? ORDER BY name",
+                (self.user_id,)
+            ).fetchall()
+        for r in rows:
+            self.cat_tree.insert("", "end", values=(r["id"], r["name"], r["kind"]))
+
+    def _cat_add(self):
+        self._cat_dialog("Nova categoria")
+
+    def _cat_edit(self):
+        item = self.cat_tree.focus()
+        if not item:
+            messagebox.showwarning("Atenção", "Selecione uma categoria.")
+            return
+        cid, name, kind = self.cat_tree.item(item, "values")
+        self._cat_dialog("Editar categoria", cid=int(cid), name=name, kind=kind)
+
+    def _cat_delete(self):
+        item = self.cat_tree.focus()
+        if not item:
+            messagebox.showwarning("Atenção", "Selecione uma categoria.")
+            return
+        cid, name, _ = self.cat_tree.item(item, "values")
+        if not messagebox.askyesno("Confirmar", f"Excluir categoria '{name}'?"):
+            return
+        with get_conn() as conn:
+            conn.execute("DELETE FROM categories WHERE id=? AND user_id=?", (int(cid), self.user_id))
+        self._refresh_all()
+
+    def _cat_dialog(self, title: str, cid=None, name="", kind="EXPENSE"):
+        win = tk.Toplevel(self)
+        win.title(title)
+        win.resizable(False, False)
+        frm = ttk.Frame(win, padding=14)
+        frm.pack()
+
+        v_name = tk.StringVar(value=name)
+        v_kind = tk.StringVar(value=kind)
+
+        ttk.Label(frm, text="Nome:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(frm, textvariable=v_name, width=30).grid(row=0, column=1, pady=6)
+
+        ttk.Label(frm, text="Tipo:").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(frm, textvariable=v_kind, values=["EXPENSE", "INCOME", "BOTH"], state="readonly", width=27)\
+            .grid(row=1, column=1, pady=6)
+
+        def save():
+            n = v_name.get().strip()
+            k = v_kind.get().strip()
+            if not n:
+                messagebox.showwarning("Atenção", "Informe o nome.")
+                return
+            try:
+                with get_conn() as conn:
+                    if cid is None:
+                        conn.execute("INSERT INTO categories(user_id, name, kind) VALUES(?,?,?)", (self.user_id, n, k))
+                    else:
+                        conn.execute("UPDATE categories SET name=?, kind=? WHERE id=? AND user_id=?", (n, k, cid, self.user_id))
+                win.destroy()
+                self._refresh_all()
+            except Exception as e:
+                messagebox.showerror("Erro", str(e))
+
+        ttk.Button(frm, text="Salvar", command=save).grid(row=2, column=1, sticky="e", pady=(10, 0))
+        win.grab_set()
+
+    # ---------- ACCOUNTS ----------
+    def _build_accounts(self):
+        top = ttk.Frame(self.tab_acc)
+        top.pack(fill="x", pady=(0, 8))
+
+        ttk.Label(top, text="Contas / Carteiras", style="Title.TLabel").pack(side="left")
+
+        btns = ttk.Frame(top)
+        btns.pack(side="right")
+        ttk.Button(btns, text="Adicionar", command=self._acc_add).pack(side="left", padx=4)
+        ttk.Button(btns, text="Editar", command=self._acc_edit).pack(side="left", padx=4)
+        ttk.Button(btns, text="Excluir", command=self._acc_delete).pack(side="left", padx=4)
+
+        self.acc_tree = ttk.Treeview(self.tab_acc, columns=("id", "name", "type"), show="headings")
+        self.acc_tree.heading("id", text="ID")
+        self.acc_tree.heading("name", text="Nome")
+        self.acc_tree.heading("type", text="Tipo")
+        self.acc_tree.column("id", width=60, anchor="center")
+        self.acc_tree.column("name", width=380)
+        self.acc_tree.column("type", width=140, anchor="center")
+        self.acc_tree.pack(fill="both", expand=True)
+
+    def _refresh_accounts(self):
+        for i in self.acc_tree.get_children():
+            self.acc_tree.delete(i)
+        with get_conn() as conn:
+            rows = conn.execute("SELECT id, name, type FROM accounts WHERE user_id=? ORDER BY name", (self.user_id,)).fetchall()
+        for r in rows:
+            self.acc_tree.insert("", "end", values=(r["id"], r["name"], r["type"]))
+
+    def _acc_add(self):
+        self._acc_dialog("Nova conta")
+
+    def _acc_edit(self):
+        item = self.acc_tree.focus()
+        if not item:
+            messagebox.showwarning("Atenção", "Selecione uma conta.")
+            return
+        aid, name, typ = self.acc_tree.item(item, "values")
+        self._acc_dialog("Editar conta", aid=int(aid), name=name, typ=typ)
+
+    def _acc_delete(self):
+        item = self.acc_tree.focus()
+        if not item:
+            messagebox.showwarning("Atenção", "Selecione uma conta.")
+            return
+        aid, name, _ = self.acc_tree.item(item, "values")
+        if not messagebox.askyesno("Confirmar", f"Excluir conta '{name}'?"):
+            return
+        with get_conn() as conn:
+            conn.execute("DELETE FROM accounts WHERE id=? AND user_id=?", (int(aid), self.user_id))
+        self._refresh_all()
+
+    def _acc_dialog(self, title: str, aid=None, name="", typ="CARTEIRA"):
+        win = tk.Toplevel(self)
+        win.title(title)
+        win.resizable(False, False)
+        frm = ttk.Frame(win, padding=14)
+        frm.pack()
+
+        v_name = tk.StringVar(value=name)
+        v_type = tk.StringVar(value=typ)
+
+        ttk.Label(frm, text="Nome:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(frm, textvariable=v_name, width=30).grid(row=0, column=1, pady=6)
+
+        ttk.Label(frm, text="Tipo:").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(frm, textvariable=v_type, values=["CARTEIRA", "BANCO", "OUTRO"], state="readonly", width=27)\
+            .grid(row=1, column=1, pady=6)
+
+        def save():
+            n = v_name.get().strip()
+            t = v_type.get().strip()
+            if not n:
+                messagebox.showwarning("Atenção", "Informe o nome.")
+                return
+            try:
+                with get_conn() as conn:
+                    if aid is None:
+                        conn.execute("INSERT INTO accounts(user_id, name, type) VALUES(?,?,?)", (self.user_id, n, t))
+                    else:
+                        conn.execute("UPDATE accounts SET name=?, type=? WHERE id=? AND user_id=?", (n, t, aid, self.user_id))
+                win.destroy()
+                self._refresh_all()
+            except Exception as e:
+                messagebox.showerror("Erro", str(e))
+
+        ttk.Button(frm, text="Salvar", command=save).grid(row=2, column=1, sticky="e", pady=(10, 0))
         win.grab_set()
 
     # ---------- REPORTS ----------
     def _build_reports(self):
         ttk.Label(self.tab_rep, text="Relatórios", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
-        ttk.Label(self.tab_rep, text="(Em breve)").pack(anchor="w")
+        ttk.Label(self.tab_rep, text="(Em breve: filtros por período, gráficos, exportação CSV/PDF)").pack(anchor="w")
 
-    # ---------- SETTINGS + ADMIN USERS LIST ----------
+    # ---------- SETTINGS + ADMIN USERS ----------
     def _build_settings(self):
         ttk.Label(self.tab_set, text="Configurações", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
 
@@ -586,11 +815,7 @@ class MainWindow(tk.Tk):
             ttk.Button(hdr, text="Criar usuário", command=self._admin_create_user).pack(side="right", padx=4)
             ttk.Button(hdr, text="Atualizar lista", command=self._admin_refresh_users).pack(side="right", padx=4)
 
-            self.users_tree = ttk.Treeview(
-                admin_box,
-                columns=("id", "username", "role", "active", "created_at"),
-                show="headings"
-            )
+            self.users_tree = ttk.Treeview(admin_box, columns=("id", "username", "role", "active", "created_at"), show="headings")
             self.users_tree.heading("id", text="ID")
             self.users_tree.heading("username", text="Usuário")
             self.users_tree.heading("role", text="Perfil")
@@ -637,8 +862,6 @@ class MainWindow(tk.Tk):
             messagebox.showerror("Erro", "Senha atual incorreta.")
 
     def _admin_refresh_users(self):
-        if not self.is_admin:
-            return
         for i in self.users_tree.get_children():
             self.users_tree.delete(i)
 
@@ -652,33 +875,24 @@ class MainWindow(tk.Tk):
         for r in rows:
             role = "ADMIN" if int(r["is_admin"]) == 1 else "USER"
             active = "SIM" if int(r["is_active"]) == 1 else "NÃO"
-            self.users_tree.insert("", "end", values=(
-                r["id"], r["username"], role, active, r["created_at"]
-            ))
+            self.users_tree.insert("", "end", values=(r["id"], r["username"], role, active, r["created_at"]))
 
     def _admin_set_user_active(self, active: int):
-        if not self.is_admin:
-            return
         item = self.users_tree.focus()
         if not item:
             messagebox.showwarning("Atenção", "Selecione um usuário.")
             return
 
-        uid, uname, role, is_active_txt, _ = self.users_tree.item(item, "values")
+        uid, uname, role, active_txt, _ = self.users_tree.item(item, "values")
         uid = int(uid)
 
         if uid == self.user_id:
             messagebox.showwarning("Atenção", "Você não pode desativar seu próprio usuário logado.")
             return
 
-        # Evita desativar o último admin ativo
         if active == 0 and role == "ADMIN":
             with get_conn() as conn:
-                row = conn.execute("""
-                    SELECT COUNT(*) AS n
-                    FROM users
-                    WHERE is_admin=1 AND is_active=1
-                """).fetchone()
+                row = conn.execute("SELECT COUNT(*) AS n FROM users WHERE is_admin=1 AND is_active=1").fetchone()
             if int(row["n"]) <= 1:
                 messagebox.showwarning("Atenção", "Não é possível desativar o último admin ativo.")
                 return
