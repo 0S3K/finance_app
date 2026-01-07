@@ -3,6 +3,16 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from datetime import date
 
+# (opcional) gráfico
+try:
+    import matplotlib
+    matplotlib.use("TkAgg")
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+    _HAS_MPL = True
+except Exception:
+    _HAS_MPL = False
+
 from db import get_conn, get_setting, set_setting
 from theme import apply_theme
 from auth import change_password, get_user_id, is_user_admin, create_user_as_admin
@@ -35,13 +45,14 @@ def cents_to_money(cents: int) -> str:
 
 class FilterEntry(ttk.Frame):
     """
-    Um único campo (Entry) com dropdown de sugestões filtradas enquanto digita.
+    Um único campo (Entry) com dropdown (Listbox) filtrando enquanto digita.
 
-    Teclado:
-    - ↓ abre lista (ou navega se já aberta)
-    - ↑/↓ navega itens
-    - Enter seleciona
-    - Esc fecha
+    Teclas (modo "combobox antigo"):
+    - ↓ abre a lista / navega
+    - ↑ navega
+    - ENTER seleciona
+    - TAB completa/seleciona (mantém foco e não pula)
+    - ESC fecha
     """
 
     def __init__(self, master, values: list[str], textvariable=None,
@@ -58,13 +69,19 @@ class FilterEntry(ttk.Frame):
         self._popup = None
         self._listbox = None
 
+        # filtrar enquanto digita
         self.entry.bind("<KeyRelease>", self._on_keyrelease)
+
+        # navegação "combobox antigo"
         self.entry.bind("<Down>", self._on_down)
         self.entry.bind("<Up>", self._on_up)
         self.entry.bind("<Return>", self._on_return)
+        self.entry.bind("<Tab>", self._on_tab)
         self.entry.bind("<Escape>", self._on_escape)
+
         self.entry.bind("<FocusOut>", self._on_focus_out)
 
+    # ---------- API ----------
     def get(self) -> str:
         return self.var.get()
 
@@ -82,6 +99,7 @@ class FilterEntry(ttk.Frame):
         items = self.all_values[:]
         if items:
             self._open_popup(items)
+            self._select_index(0)
 
     # ---------- helpers ----------
     def _popup_open(self) -> bool:
@@ -94,11 +112,17 @@ class FilterEntry(ttk.Frame):
             return True
         if self.match_mode == "contains":
             return t in s
-        return s.startswith(t)  # prefixo
+        return s.startswith(t)
 
     def _filtered(self) -> list[str]:
         typed = self.var.get()
         return [x for x in self.all_values if self._match(typed, x)]
+
+    def _current_index(self) -> int:
+        if self._listbox is None:
+            return 0
+        sel = self._listbox.curselection()
+        return int(sel[0]) if sel else 0
 
     def _select_index(self, idx: int):
         if self._listbox is None:
@@ -112,49 +136,6 @@ class FilterEntry(ttk.Frame):
         self._listbox.activate(idx)
         self._listbox.see(idx)
 
-    def _current_index(self) -> int:
-        if self._listbox is None:
-            return 0
-        sel = self._listbox.curselection()
-        return int(sel[0]) if sel else 0
-
-    def _open_popup(self, items: list[str]):
-        if self._popup is None:
-            self._popup = tk.Toplevel(self)
-            self._popup.wm_overrideredirect(True)
-            self._popup.attributes("-topmost", True)
-
-            # height controla quantos itens aparecem (compacto)
-            self._listbox = tk.Listbox(self._popup, activestyle="dotbox", height=6)
-            self._listbox.pack(fill="both", expand=True)
-
-            self._listbox.bind("<ButtonRelease-1>", lambda e: self._choose_current())
-            self._listbox.bind("<Return>", lambda e: self._choose_current())
-            self._listbox.bind("<Escape>", lambda e: self._close_popup())
-            self._listbox.bind("<Up>", self._listbox_move_up)
-            self._listbox.bind("<Down>", self._listbox_move_down)
-
-        # posiciona abaixo do entry
-        x = self.entry.winfo_rootx()
-        y = self.entry.winfo_rooty() + self.entry.winfo_height()
-        w = self.entry.winfo_width()
-
-        # altura visual do popup (compacto)
-        self._popup.geometry(f"{w}x120+{x}+{y}")
-
-        self._listbox.delete(0, "end")
-        for it in items[:300]:
-            self._listbox.insert("end", it)
-
-        if items:
-            self._select_index(0)
-
-        self._popup.deiconify()
-
-    def _close_popup(self):
-        if self._popup is not None:
-            self._popup.withdraw()
-
     def _choose_current(self):
         if self._listbox is None:
             return
@@ -166,18 +147,45 @@ class FilterEntry(ttk.Frame):
         self.entry.icursor(tk.END)
         self._close_popup()
 
-    # ---------- listbox navigation ----------
-    def _listbox_move_up(self, event=None):
-        self._select_index(self._current_index() - 1)
-        return "break"
+    def _open_popup(self, items: list[str]):
+        if self._popup is None:
+            self._popup = tk.Toplevel(self)
+            self._popup.wm_overrideredirect(True)
+            self._popup.attributes("-topmost", True)
 
-    def _listbox_move_down(self, event=None):
-        self._select_index(self._current_index() + 1)
-        return "break"
+            self._listbox = tk.Listbox(self._popup, activestyle="dotbox", height=6)
+            self._listbox.pack(fill="both", expand=True)
 
-    # ---------- entry handlers ----------
+            # mouse
+            self._listbox.bind("<ButtonRelease-1>", lambda e: self._choose_current())
+            self._listbox.bind("<Double-Button-1>", lambda e: self._choose_current())
+
+            # teclado (se o foco cair na lista)
+            self._listbox.bind("<Up>", lambda e: self._on_up())
+            self._listbox.bind("<Down>", lambda e: self._on_down())
+            self._listbox.bind("<Return>", lambda e: self._on_return())
+            self._listbox.bind("<Tab>", lambda e: self._on_tab())
+            self._listbox.bind("<Escape>", lambda e: self._on_escape())
+
+        # posiciona abaixo do Entry
+        x = self.entry.winfo_rootx()
+        y = self.entry.winfo_rooty() + self.entry.winfo_height()
+        w = self.entry.winfo_width()
+        self._popup.geometry(f"{w}x120+{x}+{y}")
+
+        self._listbox.delete(0, "end")
+        for it in items[:300]:
+            self._listbox.insert("end", it)
+
+        self._popup.deiconify()
+
+    def _close_popup(self):
+        if self._popup is not None:
+            self._popup.withdraw()
+
+    # ---------- handlers ----------
     def _on_keyrelease(self, event):
-        # ignora teclas de navegação (pra não refiltrar à toa)
+        # ignora teclas de navegação pra não refiltrar à toa
         if event.keysym in ("Up", "Down", "Left", "Right", "Return", "Escape", "Tab",
                             "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"):
             return
@@ -185,31 +193,67 @@ class FilterEntry(ttk.Frame):
         items = self._filtered()
         if items:
             self._open_popup(items)
+            self._select_index(0)
         else:
             self._close_popup()
 
     def _on_down(self, event=None):
-        # se popup aberto, só navega pra baixo
-        if self._popup_open():
-            self._select_index(self._current_index() + 1)
+        items = self._filtered()
+        if not items:
+            self._close_popup()
             return "break"
 
-        items = self._filtered()
-        if items:
+        if not self._popup_open():
             self._open_popup(items)
+            self._select_index(0)
+            return "break"
+
+        self._select_index(self._current_index() + 1)
         return "break"
 
     def _on_up(self, event=None):
         if self._popup_open():
             self._select_index(self._current_index() - 1)
-            return "break"
         return "break"
 
     def _on_return(self, event=None):
+        # ENTER seleciona o item destacado na lista
         if self._popup_open():
             self._choose_current()
             return "break"
+
+        # se não abriu a lista e só tem 1 resultado, completa
+        items = self._filtered()
+        if len(items) == 1:
+            self.var.set(items[0])
+            self.entry.icursor(tk.END)
+            return "break"
+
         return None
+
+    def _on_tab(self, event=None):
+        """
+        TAB completa/seleciona:
+        - se lista aberta: escolhe o item atual
+        - se lista fechada: se só 1 resultado, escolhe
+        - se tiver vários: abre lista e mantém foco (não pula)
+        """
+        if self._popup_open():
+            self._choose_current()
+            return "break"
+
+        items = self._filtered()
+        if len(items) == 1:
+            self.var.set(items[0])
+            self.entry.icursor(tk.END)
+            return "break"
+
+        if len(items) > 1:
+            self._open_popup(items)
+            self._select_index(0)
+            return "break"
+
+        return "break"
 
     def _on_escape(self, event=None):
         self._close_popup()
@@ -376,6 +420,69 @@ class MainWindow(tk.Tk):
         ttk.Button(btns, text="Editar", command=self._tx_edit).pack(side="left", padx=4)
         ttk.Button(btns, text="Excluir", command=self._tx_delete).pack(side="left", padx=4)
 
+        # ---- Barra de filtros (transações) ----
+        flt = ttk.Frame(self.tab_tx)
+        flt.pack(fill="x", pady=(0, 8))
+
+        self.tx_f_from = tk.StringVar()
+        self.tx_f_to = tk.StringVar()
+        self.tx_f_type = tk.StringVar()
+        self.tx_f_min = tk.StringVar()
+        self.tx_f_max = tk.StringVar()
+        self.tx_f_cat = tk.StringVar()
+        self.tx_f_acc = tk.StringVar()
+        self.tx_f_note = tk.StringVar()
+        self.tx_f_any = tk.StringVar()
+
+        ttk.Label(flt, text="De (YYYY-MM-DD):").grid(row=0, column=0, sticky="w")
+        ttk.Entry(flt, textvariable=self.tx_f_from, width=12).grid(row=0, column=1, padx=(6, 12))
+
+        ttk.Label(flt, text="Até:").grid(row=0, column=2, sticky="w")
+        ttk.Entry(flt, textvariable=self.tx_f_to, width=12).grid(row=0, column=3, padx=(6, 12))
+
+        ttk.Label(flt, text="Tipo:").grid(row=0, column=4, sticky="w")
+        ttk.Combobox(flt, textvariable=self.tx_f_type, values=["", "IN", "OUT"], state="readonly", width=6)\
+            .grid(row=0, column=5, padx=(6, 12))
+
+        ttk.Label(flt, text="Min (R$):").grid(row=0, column=6, sticky="w")
+        ttk.Entry(flt, textvariable=self.tx_f_min, width=10).grid(row=0, column=7, padx=(6, 12))
+
+        ttk.Label(flt, text="Max (R$):").grid(row=0, column=8, sticky="w")
+        ttk.Entry(flt, textvariable=self.tx_f_max, width=10).grid(row=0, column=9, padx=(6, 12))
+
+        # segunda linha
+        ttk.Label(flt, text="Categoria:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        cat_row = ttk.Frame(flt)
+        cat_row.grid(row=1, column=1, sticky="w", pady=(6, 0), padx=(6, 12))
+        self.tx_f_cat_field = FilterEntry(cat_row, values=[], textvariable=self.tx_f_cat, width=19, match_mode="contains")
+        self.tx_f_cat_field.pack(side="left")
+        ttk.Button(cat_row, text="▼", width=2, padding=1, command=self.tx_f_cat_field.open_all).pack(side="left", padx=(4, 0))
+
+        ttk.Label(flt, text="Conta:").grid(row=1, column=2, sticky="w", pady=(6, 0))
+        acc_row = ttk.Frame(flt)
+        acc_row.grid(row=1, column=3, sticky="w", pady=(6, 0), padx=(6, 12))
+        self.tx_f_acc_field = FilterEntry(acc_row, values=[], textvariable=self.tx_f_acc, width=19, match_mode="contains")
+        self.tx_f_acc_field.pack(side="left")
+        ttk.Button(acc_row, text="▼", width=2, padding=1, command=self.tx_f_acc_field.open_all).pack(side="left", padx=(4, 0))
+
+        ttk.Label(flt, text="Obs:").grid(row=1, column=4, sticky="w", pady=(6, 0))
+        ttk.Entry(flt, textvariable=self.tx_f_note, width=18).grid(row=1, column=5, pady=(6, 0), padx=(6, 12))
+
+        ttk.Label(flt, text="Busca geral:").grid(row=1, column=6, sticky="w", pady=(6, 0))
+        ttk.Entry(flt, textvariable=self.tx_f_any, width=18).grid(row=1, column=7, pady=(6, 0), padx=(6, 12))
+
+        ttk.Button(flt, text="Aplicar", command=self._tx_apply_filters).grid(row=1, column=8, pady=(6, 0), padx=(6, 6))
+        ttk.Button(flt, text="Limpar", command=self._tx_clear_filters).grid(row=1, column=9, pady=(6, 0))
+
+        # Enter nos filtros aplica
+        def _bind_enter_apply(widget: ttk.Entry):
+            widget.bind("<Return>", lambda e: self._tx_apply_filters())
+
+        for child in flt.winfo_children():
+            if isinstance(child, ttk.Entry):
+                _bind_enter_apply(child)
+
+        # ---- Tree ----
         self.tx_tree = ttk.Treeview(
             self.tab_tx,
             columns=("id", "date", "type", "amount", "category", "account", "note"),
@@ -395,23 +502,111 @@ class MainWindow(tk.Tk):
         self.tx_tree.column("amount", anchor="e")
         self.tx_tree.pack(fill="both", expand=True)
 
+    def _tx_apply_filters(self):
+        self._refresh_transactions()
+
+    def _tx_clear_filters(self):
+        for v in (self.tx_f_from, self.tx_f_to, self.tx_f_type, self.tx_f_min, self.tx_f_max,
+                  self.tx_f_cat, self.tx_f_acc, self.tx_f_note, self.tx_f_any):
+            v.set("")
+        self._refresh_transactions()
+
+    def _tx_load_filter_lists(self):
+        with get_conn() as conn:
+            cats = conn.execute("SELECT name FROM categories WHERE user_id=? ORDER BY name", (self.user_id,)).fetchall()
+            accs = conn.execute("SELECT name FROM accounts WHERE user_id=? ORDER BY name", (self.user_id,)).fetchall()
+        self.tx_f_cat_field.update_values([r["name"] for r in cats])
+        self.tx_f_acc_field.update_values([r["name"] for r in accs])
+
     def _refresh_transactions(self):
         for i in self.tx_tree.get_children():
             self.tx_tree.delete(i)
 
+        where = ["t.user_id=?"]
+        params = [self.user_id]
+
+        f_from = (self.tx_f_from.get() or "").strip()
+        f_to = (self.tx_f_to.get() or "").strip()
+        f_type = (self.tx_f_type.get() or "").strip()
+        f_cat = (self.tx_f_cat.get() or "").strip()
+        f_acc = (self.tx_f_acc.get() or "").strip()
+        f_note = (self.tx_f_note.get() or "").strip()
+        f_any = (self.tx_f_any.get() or "").strip()
+
+        if f_from:
+            where.append("t.t_date >= ?")
+            params.append(f_from)
+        if f_to:
+            where.append("t.t_date <= ?")
+            params.append(f_to)
+
+        if f_type in ("IN", "OUT"):
+            where.append("t.t_type = ?")
+            params.append(f_type)
+
+        def _parse_money_to_cents(s: str):
+            s = (s or "").strip()
+            if not s:
+                return None
+            return money_to_cents(s)
+
+        mn = mx = None
+        try:
+            mn = _parse_money_to_cents(self.tx_f_min.get())
+        except Exception:
+            mn = None
+        try:
+            mx = _parse_money_to_cents(self.tx_f_max.get())
+        except Exception:
+            mx = None
+
+        if mn is not None:
+            where.append("t.amount_cents >= ?")
+            params.append(mn)
+        if mx is not None:
+            where.append("t.amount_cents <= ?")
+            params.append(mx)
+
+        if f_cat:
+            where.append("LOWER(COALESCE(c.name,'')) LIKE ?")
+            params.append(f"%{f_cat.lower()}%")
+        if f_acc:
+            where.append("LOWER(COALESCE(a.name,'')) LIKE ?")
+            params.append(f"%{f_acc.lower()}%")
+
+        if f_note:
+            where.append("LOWER(COALESCE(t.note,'')) LIKE ?")
+            params.append(f"%{f_note.lower()}%")
+
+        if f_any:
+            fa = f_any.lower()
+            where.append("""
+                (
+                  LOWER(COALESCE(t.t_date,'')) LIKE ?
+                  OR LOWER(COALESCE(t.t_type,'')) LIKE ?
+                  OR CAST(t.amount_cents AS TEXT) LIKE ?
+                  OR LOWER(COALESCE(c.name,'')) LIKE ?
+                  OR LOWER(COALESCE(a.name,'')) LIKE ?
+                  OR LOWER(COALESCE(t.note,'')) LIKE ?
+                )
+            """)
+            params.extend([f"%{fa}%"] * 6)
+
+        sql = f"""
+            SELECT
+                t.id, t.t_date, t.t_type, t.amount_cents,
+                c.name AS category,
+                a.name AS account,
+                t.note
+            FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            LEFT JOIN accounts a ON a.id = t.account_id
+            WHERE {" AND ".join(where)}
+            ORDER BY t.t_date DESC, t.id DESC
+        """
+
         with get_conn() as conn:
-            rows = conn.execute("""
-                SELECT
-                    t.id, t.t_date, t.t_type, t.amount_cents,
-                    c.name AS category,
-                    a.name AS account,
-                    t.note
-                FROM transactions t
-                LEFT JOIN categories c ON c.id = t.category_id
-                LEFT JOIN accounts a ON a.id = t.account_id
-                WHERE t.user_id=?
-                ORDER BY t.t_date DESC, t.id DESC
-            """, (self.user_id,)).fetchall()
+            rows = conn.execute(sql, params).fetchall()
 
         for r in rows:
             self.tx_tree.insert("", "end", values=(
@@ -513,25 +708,19 @@ class MainWindow(tk.Tk):
         ttk.Label(frm, text="Valor (ex: 12,50):").grid(row=2, column=0, sticky="w")
         ttk.Entry(frm, textvariable=v_amount, width=22).grid(row=2, column=1, pady=6, sticky="w")
 
-        # Categoria + botão ▼ pequeno (mesma largura do campo Tipo)
         ttk.Label(frm, text="Categoria:").grid(row=3, column=0, sticky="w")
         cat_row = ttk.Frame(frm)
         cat_row.grid(row=3, column=1, pady=6, sticky="w")
-
         cat_field = FilterEntry(cat_row, values=cat_all, textvariable=v_cat, width=19, match_mode="prefix")
         cat_field.pack(side="left")
-        ttk.Button(cat_row, text="▼", width=2, padding=1, command=cat_field.open_all)\
-            .pack(side="left", padx=(4, 0))
+        ttk.Button(cat_row, text="▼", width=2, padding=1, command=cat_field.open_all).pack(side="left", padx=(4, 0))
 
-        # Conta + botão ▼ pequeno (mesma largura do campo Tipo)
         ttk.Label(frm, text="Conta:").grid(row=4, column=0, sticky="w")
         acc_row = ttk.Frame(frm)
         acc_row.grid(row=4, column=1, pady=6, sticky="w")
-
         acc_field = FilterEntry(acc_row, values=acc_all, textvariable=v_acc, width=19, match_mode="prefix")
         acc_field.pack(side="left")
-        ttk.Button(acc_row, text="▼", width=2, padding=1, command=acc_field.open_all)\
-            .pack(side="left", padx=(4, 0))
+        ttk.Button(acc_row, text="▼", width=2, padding=1, command=acc_field.open_all).pack(side="left", padx=(4, 0))
 
         ttk.Label(frm, text="Observação:").grid(row=5, column=0, sticky="w")
         ttk.Entry(frm, textvariable=v_note, width=42).grid(row=5, column=1, pady=6, sticky="w")
@@ -776,7 +965,182 @@ class MainWindow(tk.Tk):
     # ---------- REPORTS ----------
     def _build_reports(self):
         ttk.Label(self.tab_rep, text="Relatórios", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
-        ttk.Label(self.tab_rep, text="(Em breve: filtros por período, gráficos, exportação CSV/PDF)").pack(anchor="w")
+
+        if not _HAS_MPL:
+            ttk.Label(
+                self.tab_rep,
+                text="Para usar gráficos, instale: pip install matplotlib",
+            ).pack(anchor="w", pady=10)
+            return
+
+        ctrl = ttk.Frame(self.tab_rep)
+        ctrl.pack(fill="x", pady=(0, 10))
+
+        self.rep_from = tk.StringVar()
+        self.rep_to = tk.StringVar()
+        self.rep_type = tk.StringVar()
+        self.rep_group = tk.StringVar(value="Mês")
+        self.rep_metric = tk.StringVar(value="Soma (R$)")
+        self.rep_cat = tk.StringVar()
+        self.rep_acc = tk.StringVar()
+        self.rep_note = tk.StringVar()
+
+        ttk.Label(ctrl, text="De:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(ctrl, textvariable=self.rep_from, width=12).grid(row=0, column=1, padx=(6, 12))
+
+        ttk.Label(ctrl, text="Até:").grid(row=0, column=2, sticky="w")
+        ttk.Entry(ctrl, textvariable=self.rep_to, width=12).grid(row=0, column=3, padx=(6, 12))
+
+        ttk.Label(ctrl, text="Tipo:").grid(row=0, column=4, sticky="w")
+        ttk.Combobox(ctrl, textvariable=self.rep_type, values=["", "IN", "OUT"], state="readonly", width=6)\
+            .grid(row=0, column=5, padx=(6, 12))
+
+        ttk.Label(ctrl, text="Agrupar por:").grid(row=0, column=6, sticky="w")
+        ttk.Combobox(ctrl, textvariable=self.rep_group, values=["Mês", "Categoria", "Conta", "Tipo"], state="readonly", width=12)\
+            .grid(row=0, column=7, padx=(6, 12))
+
+        ttk.Label(ctrl, text="Métrica:").grid(row=0, column=8, sticky="w")
+        ttk.Combobox(ctrl, textvariable=self.rep_metric, values=["Soma (R$)", "Quantidade"], state="readonly", width=12)\
+            .grid(row=0, column=9, padx=(6, 12))
+
+        # filtros adicionais (AQUI era o seu problema: agora usa o FilterEntry com TAB/ENTER/SETAS)
+        ttk.Label(ctrl, text="Categoria:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        rep_cat_row = ttk.Frame(ctrl)
+        rep_cat_row.grid(row=1, column=1, sticky="w", pady=(6, 0), padx=(6, 12))
+        self.rep_cat_field = FilterEntry(rep_cat_row, values=[], textvariable=self.rep_cat, width=19, match_mode="contains")
+        self.rep_cat_field.pack(side="left")
+        ttk.Button(rep_cat_row, text="▼", width=2, padding=1, command=self.rep_cat_field.open_all).pack(side="left", padx=(4, 0))
+
+        ttk.Label(ctrl, text="Conta:").grid(row=1, column=2, sticky="w", pady=(6, 0))
+        rep_acc_row = ttk.Frame(ctrl)
+        rep_acc_row.grid(row=1, column=3, sticky="w", pady=(6, 0), padx=(6, 12))
+        self.rep_acc_field = FilterEntry(rep_acc_row, values=[], textvariable=self.rep_acc, width=19, match_mode="contains")
+        self.rep_acc_field.pack(side="left")
+        ttk.Button(rep_acc_row, text="▼", width=2, padding=1, command=self.rep_acc_field.open_all).pack(side="left", padx=(4, 0))
+
+        ttk.Label(ctrl, text="Obs:").grid(row=1, column=4, sticky="w", pady=(6, 0))
+        ttk.Entry(ctrl, textvariable=self.rep_note, width=18).grid(row=1, column=5, pady=(6, 0), padx=(6, 12))
+
+        ttk.Button(ctrl, text="Gerar gráfico", command=self._rep_draw).grid(row=1, column=7, pady=(6, 0))
+        ttk.Button(ctrl, text="Limpar", command=self._rep_clear).grid(row=1, column=8, pady=(6, 0))
+
+        # área do gráfico
+        self.rep_fig = Figure(figsize=(8, 4), dpi=100)
+        self.rep_ax = self.rep_fig.add_subplot(111)
+        self.rep_canvas = FigureCanvasTkAgg(self.rep_fig, master=self.tab_rep)
+        self.rep_canvas.get_tk_widget().pack(fill="both", expand=True)
+
+        self._rep_load_filter_lists()
+        self._rep_draw()
+
+    def _rep_load_filter_lists(self):
+        if not _HAS_MPL:
+            return
+        with get_conn() as conn:
+            cats = conn.execute("SELECT name FROM categories WHERE user_id=? ORDER BY name", (self.user_id,)).fetchall()
+            accs = conn.execute("SELECT name FROM accounts WHERE user_id=? ORDER BY name", (self.user_id,)).fetchall()
+        self.rep_cat_field.update_values([r["name"] for r in cats])
+        self.rep_acc_field.update_values([r["name"] for r in accs])
+
+    def _rep_clear(self):
+        if not _HAS_MPL:
+            return
+        for v in (self.rep_from, self.rep_to, self.rep_type, self.rep_cat, self.rep_acc, self.rep_note):
+            v.set("")
+        self.rep_group.set("Mês")
+        self.rep_metric.set("Soma (R$)")
+        self._rep_draw()
+
+    def _rep_draw(self):
+        if not _HAS_MPL:
+            return
+
+        self.rep_ax.clear()
+
+        where = ["t.user_id=?"]
+        params = [self.user_id]
+
+        f_from = (self.rep_from.get() or "").strip()
+        f_to = (self.rep_to.get() or "").strip()
+        f_type = (self.rep_type.get() or "").strip()
+        f_cat = (self.rep_cat.get() or "").strip()
+        f_acc = (self.rep_acc.get() or "").strip()
+        f_note = (self.rep_note.get() or "").strip()
+
+        if f_from:
+            where.append("t.t_date >= ?")
+            params.append(f_from)
+        if f_to:
+            where.append("t.t_date <= ?")
+            params.append(f_to)
+        if f_type in ("IN", "OUT"):
+            where.append("t.t_type = ?")
+            params.append(f_type)
+        if f_cat:
+            where.append("LOWER(COALESCE(c.name,'')) LIKE ?")
+            params.append(f"%{f_cat.lower()}%")
+        if f_acc:
+            where.append("LOWER(COALESCE(a.name,'')) LIKE ?")
+            params.append(f"%{f_acc.lower()}%")
+        if f_note:
+            where.append("LOWER(COALESCE(t.note,'')) LIKE ?")
+            params.append(f"%{f_note.lower()}%")
+
+        group = self.rep_group.get()
+        metric = self.rep_metric.get()
+
+        if group == "Mês":
+            group_expr = "strftime('%Y-%m', t.t_date)"
+            x_label = "Mês"
+        elif group == "Categoria":
+            group_expr = "COALESCE(c.name,'(sem categoria)')"
+            x_label = "Categoria"
+        elif group == "Conta":
+            group_expr = "COALESCE(a.name,'(sem conta)')"
+            x_label = "Conta"
+        else:
+            group_expr = "t.t_type"
+            x_label = "Tipo"
+
+        if metric == "Quantidade":
+            val_expr = "COUNT(*)"
+            y_label = "Quantidade"
+        else:
+            val_expr = "COALESCE(SUM(t.amount_cents),0)"
+            y_label = "Valor (R$)"
+
+        sql = f"""
+            SELECT {group_expr} AS g, {val_expr} AS v
+            FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            LEFT JOIN accounts a ON a.id = t.account_id
+            WHERE {" AND ".join(where)}
+            GROUP BY g
+            ORDER BY v DESC
+        """
+
+        with get_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+
+        if not rows:
+            self.rep_ax.set_title("Sem dados para o filtro selecionado")
+            self.rep_canvas.draw()
+            return
+
+        labels = [r["g"] for r in rows]
+        values = [int(r["v"]) for r in rows]
+
+        if metric != "Quantidade":
+            values = [v / 100.0 for v in values]
+
+        self.rep_ax.bar(labels, values)
+        self.rep_ax.set_xlabel(x_label)
+        self.rep_ax.set_ylabel(y_label)
+        self.rep_ax.set_title(f"{metric} por {x_label}")
+        self.rep_ax.tick_params(axis="x", rotation=25)
+
+        self.rep_fig.tight_layout()
+        self.rep_canvas.draw()
 
     # ---------- SETTINGS + ADMIN USERS ----------
     def _build_settings(self):
@@ -939,5 +1303,12 @@ class MainWindow(tk.Tk):
     def _refresh_all(self):
         self._refresh_categories()
         self._refresh_accounts()
+
+        if hasattr(self, "tx_f_cat_field"):
+            self._tx_load_filter_lists()
+
+        if _HAS_MPL and hasattr(self, "rep_cat_field"):
+            self._rep_load_filter_lists()
+
         self._refresh_transactions()
         self._refresh_home()
