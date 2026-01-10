@@ -42,16 +42,22 @@ def money_to_cents(text: str) -> int:
 def cents_to_money(cents: int) -> str:
     return f"{cents/100:.2f}".replace(".", ",")
 
+def bind_enter_to_invoke(top: tk.Misc, button: ttk.Button):
+    """Faz ENTER / KP_ENTER acionar o botão (igual espaço)."""
+    top.bind("<Return>", lambda e: button.invoke())
+    top.bind("<KP_Enter>", lambda e: button.invoke())
 
+    
 class FilterEntry(ttk.Frame):
     """
-    Um único campo (Entry) com dropdown (Listbox) filtrando enquanto digita.
+    Entry com dropdown (Listbox) filtrando enquanto digita.
 
-    Teclas (modo "combobox antigo"):
-    - ↓ abre a lista / navega
+    Teclas (combobox antigo):
+    - ↓ abre / navega
     - ↑ navega
     - ENTER seleciona
-    - TAB completa/seleciona (mantém foco e não pula)
+    - TAB seleciona (se fizer sentido) e vai para o próximo campo
+    - SHIFT+TAB vai para o campo anterior
     - ESC fecha
     """
 
@@ -72,12 +78,15 @@ class FilterEntry(ttk.Frame):
         # filtrar enquanto digita
         self.entry.bind("<KeyRelease>", self._on_keyrelease)
 
-        # navegação "combobox antigo"
+        # navegação
         self.entry.bind("<Down>", self._on_down)
         self.entry.bind("<Up>", self._on_up)
         self.entry.bind("<Return>", self._on_return)
-        self.entry.bind("<Tab>", self._on_tab)
         self.entry.bind("<Escape>", self._on_escape)
+
+        # TAB / SHIFT+TAB: agora funciona e troca foco corretamente
+        self.entry.bind("<Tab>", self._on_tab)
+        self.entry.bind("<Shift-Tab>", self._on_shift_tab)
 
         self.entry.bind("<FocusOut>", self._on_focus_out)
 
@@ -95,7 +104,6 @@ class FilterEntry(ttk.Frame):
         self.all_values = list(values)
 
     def open_all(self):
-        """Abre o dropdown com TODAS as opções."""
         items = self.all_values[:]
         if items:
             self._open_popup(items)
@@ -147,6 +155,16 @@ class FilterEntry(ttk.Frame):
         self.entry.icursor(tk.END)
         self._close_popup()
 
+    def _focus_next(self):
+        nxt = self.entry.tk_focusNext()
+        if nxt:
+            nxt.focus_set()
+
+    def _focus_prev(self):
+        prv = self.entry.tk_focusPrev()
+        if prv:
+            prv.focus_set()
+
     def _open_popup(self, items: list[str]):
         if self._popup is None:
             self._popup = tk.Toplevel(self)
@@ -160,14 +178,14 @@ class FilterEntry(ttk.Frame):
             self._listbox.bind("<ButtonRelease-1>", lambda e: self._choose_current())
             self._listbox.bind("<Double-Button-1>", lambda e: self._choose_current())
 
-            # teclado (se o foco cair na lista)
+            # teclado na lista (se o foco cair nela)
             self._listbox.bind("<Up>", lambda e: self._on_up())
             self._listbox.bind("<Down>", lambda e: self._on_down())
             self._listbox.bind("<Return>", lambda e: self._on_return())
-            self._listbox.bind("<Tab>", lambda e: self._on_tab())
             self._listbox.bind("<Escape>", lambda e: self._on_escape())
+            self._listbox.bind("<Tab>", lambda e: self._on_tab())
+            self._listbox.bind("<Shift-Tab>", lambda e: self._on_shift_tab())
 
-        # posiciona abaixo do Entry
         x = self.entry.winfo_rootx()
         y = self.entry.winfo_rooty() + self.entry.winfo_height()
         w = self.entry.winfo_width()
@@ -185,7 +203,6 @@ class FilterEntry(ttk.Frame):
 
     # ---------- handlers ----------
     def _on_keyrelease(self, event):
-        # ignora teclas de navegação pra não refiltrar à toa
         if event.keysym in ("Up", "Down", "Left", "Right", "Return", "Escape", "Tab",
                             "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"):
             return
@@ -217,12 +234,10 @@ class FilterEntry(ttk.Frame):
         return "break"
 
     def _on_return(self, event=None):
-        # ENTER seleciona o item destacado na lista
         if self._popup_open():
             self._choose_current()
             return "break"
 
-        # se não abriu a lista e só tem 1 resultado, completa
         items = self._filtered()
         if len(items) == 1:
             self.var.set(items[0])
@@ -233,26 +248,29 @@ class FilterEntry(ttk.Frame):
 
     def _on_tab(self, event=None):
         """
-        TAB completa/seleciona:
-        - se lista aberta: escolhe o item atual
-        - se lista fechada: se só 1 resultado, escolhe
-        - se tiver vários: abre lista e mantém foco (não pula)
+        TAB agora:
+        - se popup aberto: escolhe o item atual e vai pro próximo campo
+        - se 1 resultado: completa e vai pro próximo campo
+        - caso contrário: só vai pro próximo campo
         """
         if self._popup_open():
             self._choose_current()
+            self._focus_next()
             return "break"
 
         items = self._filtered()
         if len(items) == 1:
             self.var.set(items[0])
             self.entry.icursor(tk.END)
-            return "break"
 
-        if len(items) > 1:
-            self._open_popup(items)
-            self._select_index(0)
-            return "break"
+        self._close_popup()
+        self._focus_next()
+        return "break"
 
+    def _on_shift_tab(self, event=None):
+        # volta para o campo anterior (comportamento padrão)
+        self._close_popup()
+        self._focus_prev()
         return "break"
 
     def _on_escape(self, event=None):
@@ -260,7 +278,6 @@ class FilterEntry(ttk.Frame):
         return "break"
 
     def _on_focus_out(self, event=None):
-        # fecha popup ao perder foco (delay permite clique)
         self.after(150, self._close_popup)
 
 
@@ -504,12 +521,13 @@ class MainWindow(tk.Tk):
 
     def _tx_apply_filters(self):
         self._refresh_transactions()
-
+        
     def _tx_clear_filters(self):
         for v in (self.tx_f_from, self.tx_f_to, self.tx_f_type, self.tx_f_min, self.tx_f_max,
-                  self.tx_f_cat, self.tx_f_acc, self.tx_f_note, self.tx_f_any):
+                self.tx_f_cat, self.tx_f_acc, self.tx_f_note, self.tx_f_any):
             v.set("")
         self._refresh_transactions()
+
 
     def _tx_load_filter_lists(self):
         with get_conn() as conn:
@@ -779,6 +797,14 @@ class MainWindow(tk.Tk):
         win.grab_set()
         cat_field.focus_set()
 
+        btn_save = ttk.Button(frm, text="Salvar", command=save)
+        btn_save.grid(row=6, column=1, sticky="e", pady=(10, 0))
+
+        bind_enter_to_invoke(win, btn_save)  # ✅ ENTER confirma
+        btn_save.focus_set()
+
+
+
     # ---------- CATEGORIES ----------
     def _build_categories(self):
         top = ttk.Frame(self.tab_cat)
@@ -1032,6 +1058,12 @@ class MainWindow(tk.Tk):
 
         self._rep_load_filter_lists()
         self._rep_draw()
+        self.tab_rep.bind_all("<Escape>", lambda e: self._rep_clear())
+        self.tab_tx.bind_all("<Escape>", lambda e: self._tx_clear_filters())
+
+
+
+
 
     def _rep_load_filter_lists(self):
         if not _HAS_MPL:
@@ -1045,11 +1077,28 @@ class MainWindow(tk.Tk):
     def _rep_clear(self):
         if not _HAS_MPL:
             return
-        for v in (self.rep_from, self.rep_to, self.rep_type, self.rep_cat, self.rep_acc, self.rep_note):
+
+        for v in (
+            self.rep_from,
+            self.rep_to,
+            self.rep_type,
+            self.rep_cat,
+            self.rep_acc,
+            self.rep_note,
+        ):
             v.set("")
+
         self.rep_group.set("Mês")
         self.rep_metric.set("Soma (R$)")
+
+        # força fechamento dos dropdowns
+        if hasattr(self, "rep_cat_field"):
+            self.rep_cat_field._close_popup()
+        if hasattr(self, "rep_acc_field"):
+            self.rep_acc_field._close_popup()
+
         self._rep_draw()
+
 
     def _rep_draw(self):
         if not _HAS_MPL:
@@ -1296,8 +1345,14 @@ class MainWindow(tk.Tk):
             except Exception as e:
                 messagebox.showerror("Erro", str(e))
 
-        ttk.Button(frm, text="Criar", command=save).grid(row=3, column=1, sticky="e", pady=(10, 0))
+        btn_create = ttk.Button(frm, text="Criar", command=save)
+        btn_create.grid(row=3, column=1, sticky="e", pady=(10, 0))
+
+        # ✅ ENTER e KP_ENTER confirmam (igual espaço)
+        bind_enter_to_invoke(win, btn_create)
+
         win.grab_set()
+        win.focus_set()
 
     # ---------- Refresh ----------
     def _refresh_all(self):

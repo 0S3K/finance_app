@@ -1,14 +1,37 @@
 # db.py
+import os
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path(__file__).with_name("finance.db")
+APP_NAME = "FinanceApp"
+DB_NAME = "finance.db"
+
+
+def get_db_path() -> Path:
+    """
+    Caminho persistente (Windows):
+    C:\\Users\\<user>\\AppData\\Roaming\\FinanceApp\\finance.db
+    """
+    appdata = os.getenv("APPDATA")
+    if not appdata:
+        # fallback raro (caso APPDATA não exista)
+        appdata = str(Path.home() / "AppData" / "Roaming")
+
+    base = Path(appdata) / APP_NAME
+    base.mkdir(parents=True, exist_ok=True)
+    return base / DB_NAME
+
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    """
+    Retorna conexão SQLite apontando para o DB persistente em APPDATA.
+    """
+    db_path = get_db_path()
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
+
 
 def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
     row = conn.execute(
@@ -17,9 +40,11 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
     ).fetchone()
     return row is not None
 
+
 def _column_exists(conn: sqlite3.Connection, table: str, col: str) -> bool:
     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     return any(r["name"] == col for r in rows)
+
 
 def init_db() -> None:
     with get_conn() as conn:
@@ -98,6 +123,7 @@ def init_db() -> None:
             );
         """)
 
+
 def get_setting(user_id: int, key: str, default: str) -> str:
     with get_conn() as conn:
         row = conn.execute(
@@ -105,6 +131,7 @@ def get_setting(user_id: int, key: str, default: str) -> str:
             (user_id, key),
         ).fetchone()
         return row["value"] if row else default
+
 
 def set_setting(user_id: int, key: str, value: str) -> None:
     with get_conn() as conn:
