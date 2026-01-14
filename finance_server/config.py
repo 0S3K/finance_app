@@ -1,16 +1,13 @@
 # finance_server/config.py
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
-    database_url: str
-    jwt_secret: str
-    jwt_expires_minutes: int = 720
+    DATABASE_URL: str
 
-    admin_bootstrap_user: str = "admin"
-    admin_bootstrap_pass: str = "Admin@123"
-
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
 
 settings = Settings()
