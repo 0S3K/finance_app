@@ -1,0 +1,28 @@
+docker compose down
+docker compose build api --no-cache
+docker compose up -d
+docker compose logs -f api
+
+toda vez que for criar um app.exe tem que remover o build, dist e .spec:
+    Remove-Item -Recurse -Force build
+    Remove-Item -Recurse -Force dist
+    Remove-Item FinanceApp.spec
+
+    depois crie com o pyinstaller
+        pyinstaller --onefile --windowed --name "FinanceApp(v0.1)" app.py
+
+
+
+6) Acesso de “outro bairro” (lembrete essencial)
+
+Pra todo mundo usar de fora:
+
+✅ Port Forwarding no roteador (porta 8000 → seu PC)
+
+✅ Firewall liberando 8000 no Windows
+
+✅ DNS (DuckDNS/No-IP) ou IP público no config.json
+
+Firewall (uma vez só):
+
+netsh advfirewall firewall add rule name="Finance API 8000" dir=in action=allow protocol=TCP localport=8000
