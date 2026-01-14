@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-API_URL = "http://192.168.0.100:8000"
+API_URL = "http://192.168.1.10:8000"
 
 if not API_URL:
     raise RuntimeError("API_URL não definido")
