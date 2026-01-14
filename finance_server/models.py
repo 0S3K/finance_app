@@ -1,75 +1,79 @@
 # finance_server/models.py
-from sqlalchemy import String, Integer, Text, ForeignKey, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import Column, Integer, String, ForeignKey, Boolean, DateTime
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
 from database import Base
 
+# Tabela de Usuários (Já tínhamos, mas agora completa)
 class User(Base):
     __tablename__ = "users"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    username: Mapped[str] = mapped_column(String(60), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
-    is_admin: Mapped[int] = mapped_column(Integer, default=0)
-    is_active: Mapped[int] = mapped_column(Integer, default=1)
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String, unique=True, index=True)
+    password_hash = Column(String) # Vamos armazenar a senha (hash) aqui
+    is_admin = Column(Boolean, default=False)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-    settings: Mapped[list["Setting"]] = relationship(back_populates="user", cascade="all,delete-orphan")
-    accounts: Mapped[list["Account"]] = relationship(back_populates="user", cascade="all,delete-orphan")
-    categories: Mapped[list["Category"]] = relationship(back_populates="user", cascade="all,delete-orphan")
-    transactions: Mapped[list["Transaction"]] = relationship(back_populates="user", cascade="all,delete-orphan")
+    # Relacionamentos (O banco sabe que essas coisas pertencem ao usuário)
+    settings = relationship("Setting", back_populates="user")
+    accounts = relationship("Account", back_populates="user")
+    categories = relationship("Category", back_populates="user")
+    transactions = relationship("Transaction", back_populates="user")
 
-
+# Tabela de Configurações (Settings)
 class Setting(Base):
     __tablename__ = "settings"
-    __table_args__ = (UniqueConstraint("user_id", "key", name="uq_setting_user_key"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    key: Mapped[str] = mapped_column(String(80))
-    value: Mapped[str] = mapped_column(String(255))
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    key = Column(String, primary_key=True)
+    value = Column(String)
 
-    user: Mapped["User"] = relationship(back_populates="settings")
+    user = relationship("User", back_populates="settings")
 
-
+# Tabela de Contas (Carteira, Banco...)
 class Account(Base):
     __tablename__ = "accounts"
-    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_account_user_name"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    name: Mapped[str] = mapped_column(String(120))
-    type: Mapped[str] = mapped_column(String(30), default="CARTEIRA")
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    name = Column(String)
+    type = Column(String, default="CARTEIRA")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-    user: Mapped["User"] = relationship(back_populates="accounts")
-    transactions: Mapped[list["Transaction"]] = relationship(back_populates="account")
+    user = relationship("User", back_populates="accounts")
+    transactions = relationship("Transaction", back_populates="account")
 
-
+# Tabela de Categorias (Alimentação, Salário...)
 class Category(Base):
     __tablename__ = "categories"
-    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_category_user_name"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    name: Mapped[str] = mapped_column(String(120))
-    kind: Mapped[str] = mapped_column(String(20), default="EXPENSE")
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    name = Column(String)
+    kind = Column(String, default="EXPENSE") # EXPENSE, INCOME
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-    user: Mapped["User"] = relationship(back_populates="categories")
-    transactions: Mapped[list["Transaction"]] = relationship(back_populates="category")
+    user = relationship("User", back_populates="categories")
+    transactions = relationship("Transaction", back_populates="category")
 
-
+# Tabela de Transações (O coração do sistema)
 class Transaction(Base):
     __tablename__ = "transactions"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    
+    t_date = Column(String) # Guardando como texto YYYY-MM-DD igual no seu app
+    t_type = Column(String) # IN ou OUT
+    amount_cents = Column(Integer) # Valor em centavos
+    
+    category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True)
+    note = Column(String, nullable=True)
+    
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-    t_date: Mapped[str] = mapped_column(String(10))  # YYYY-MM-DD
-    t_type: Mapped[str] = mapped_column(String(3))   # IN/OUT
-    amount_cents: Mapped[int] = mapped_column(Integer)
-
-    category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"), nullable=True)
-    account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
-    note: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    user: Mapped["User"] = relationship(back_populates="transactions")
-    category: Mapped["Category"] = relationship(back_populates="transactions")
-    account: Mapped["Account"] = relationship(back_populates="transactions")
+    user = relationship("User", back_populates="transactions")
+    category = relationship("Category", back_populates="transactions")
+    account = relationship("Account", back_populates="transactions")
