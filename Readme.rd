@@ -1,3 +1,6 @@
+Para rodar o ngrok:
+.\ngrok http 8000
+
 🧠 Visão Geral da Arquitetura
 
     Seu sistema é uma aplicação desktop + servidor local/remoto, com:

@@ -15,16 +15,29 @@ services:
       test: ["CMD-SHELL", "pg_isready -U usuario -d finance_db"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   finance_api:
-    build: ./finance_server   # <--- ATENÇÃO: SÓ UM PONTO AQUI (.)
+    build: ./finance_server
     container_name: finance_api_container
+    restart: always
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+    environment:
+      # ✅ Dentro do Docker, o host do Postgres é o nome do serviço: db
+      DATABASE_URL: postgresql+psycopg://usuario:senha_secreta@db:5432/finance_db
+
+      # (recomendado) configs do auth (se você já tiver no server)
+      JWT_SECRET: "coloque-uma-chave-grande-aqui"
+      JWT_ALG: "HS256"
+      JWT_EXPIRE_MINUTES: "10080"
+
+      # (opcional) admin default (se você já usa isso)
+      ADMIN_USER: "admin"
+      ADMIN_PASSWORD: "admin123"
 
 volumes:
   postgres_data:

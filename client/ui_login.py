@@ -1,13 +1,12 @@
-# client/ui_login.py
+#ui_login
 import tkinter as tk
-from tkinter import messagebox
-from tkinter import ttk
-import api  # Importamos o nosso novo arquivo de conexão
+from tkinter import ttk, messagebox
+import api
 
 class LoginWindow(tk.Tk):
     def __init__(self, on_success):
         super().__init__()
-        self.title("Login - Controle Financeiro")
+        self.title("Login - FinanceApp (Online)")
         self.resizable(False, False)
 
         self.on_success = on_success
@@ -44,12 +43,20 @@ class LoginWindow(tk.Tk):
             messagebox.showwarning("Atenção", "Informe usuário e senha.")
             return
 
-        # --- AQUI ESTÁ A MUDANÇA MÁGICA ---
-        # Em vez de chamar o banco local, chamamos a API
-        success, message = api.login(u, p)
+        ok, msg = api.login(u, p)
+        if not ok:
+            messagebox.showerror("Erro", msg)
+            return
 
-        if success:
-            self.destroy() # Fecha a janela de login
-            self.on_success(u) # Abre a janela principal
-        else:
-            messagebox.showerror("Erro de Login", message)
+        # valida sessão + bloqueio por usuário desativado
+        try:
+            me = api.me()
+            if int(me.get("is_active", 1)) != 1:
+                messagebox.showerror("Bloqueado", "Seu usuário está desativado. Fale com o administrador.")
+                return
+        except Exception as e:
+            messagebox.showerror("Erro", str(e))
+            return
+
+        self.destroy()
+        self.on_success(u)

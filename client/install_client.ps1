@@ -1,32 +1,21 @@
-Write-Host "======================================="
-Write-Host " Instalando dependências do CLIENTE "
-Write-Host "======================================="
+# install_client.ps1
+$ErrorActionPreference = "Stop"
+chcp 65001 > $null
 
-# Verifica Python
-if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
-    Write-Host "❌ Python não encontrado. Instale Python 3.11+"
-    exit 1
-}
+Set-Location $PSScriptRoot
 
-Write-Host "✅ Python encontrado"
-
-# Cria venv se não existir
+Write-Host "📦 Criando/ativando venv..."
 if (-not (Test-Path ".venv")) {
-    Write-Host "🔧 Criando ambiente virtual..."
-    python -m venv .venv
+  py -m venv .venv
 }
 
-# Ativa venv
-. .\.venv\Scripts\activate
+.\.venv\Scripts\Activate.ps1
 
-# Atualiza pip
+Write-Host "⬆️ Atualizando pip..."
 python -m pip install --upgrade pip
 
-# Instala dependências
-if (Test-Path "requirements.txt") {
-    pip install -r requirements.txt
-} else {
-    pip install requests python-dotenv
-}
+Write-Host "📥 Instalando dependências..."
+pip install -r requirements.txt
 
 Write-Host "✅ Dependências do client instaladas com sucesso!"
+Write-Host "🚀 Para rodar: python app_client.py"

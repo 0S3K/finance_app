@@ -3,6 +3,10 @@ docker compose build api --no-cache
 docker compose up -d
 docker compose logs -f api
 
+Para rodar o ngrok:
+.\ngrok http 8000
+
+
 toda vez que for criar um app.exe tem que remover o build, dist e .spec:
     Remove-Item -Recurse -Force build
     Remove-Item -Recurse -Force dist

@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # --- CORREÇÃO 1: Removi o espaço em branco no final da aspas ---
-API_URL = "https://subcylindrical-dalton-noncovetously.ngrok-free.dev/"
+API_URL = "https://subcylindrical-dalton-noncovetously.ngrok-free.dev"
 
 print("--- PASSO 2: Configurações lidas ---")
 
